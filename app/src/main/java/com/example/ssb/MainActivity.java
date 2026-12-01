@@ -86,6 +86,8 @@ public class MainActivity extends AppCompatActivity {
     private static final int ALPHA_BORDER_SAMPLE_MIN = 220;      // ignoriši anti-alias/poluprovidne ivice
     private static final int ALPHA_SOLID_LUMA_MIN = 180;         // prag alfe za procenu pozadine (bela vs. crna)
     private static final double SOLID_LUMA_DARK_THRESHOLD = 140.0; // ispod ovoga -> tamna pozadina, iznad -> bela
+    private static final float THIN_STROKE_SOLID_RATIO_MAX = 0.22f; // ako je vidljivi/čvrsti deo <= 22%, tretiraj kao tanke linije/detalje
+    private static final double THIN_STROKE_DARK_LUMA_MAX = 75.0;   // ako su tanke linije baš tamne (< 75), zadrži belu pozadinu
 
     private static final float ELEMENT_TRANSPARENT_MIN = 0.25f;  // >= 25% providnih piksela na trimovanoj slici
     private static final float RAW_SURE_TRANSPARENT_MIN = 0.45f; // >= 45% providnih piksela na celoj slici pre trimovanja
@@ -94,7 +96,7 @@ public class MainActivity extends AppCompatActivity {
     private static final float SAFE_UNIFORM_RATIO = 0.64f;           // bezbedna zona kad postoji jednobojna ivica/pozadina
     private static final float SAFE_ELEMENT_RATIO = 0.42f;           // 0.40f - 0.48f sigurna zona za nepravilan objekat na pozadini
     private static final float SAFE_NON_UNIFORM_RATIO = 0.64f;       // režim kad ivica nije jednolična (razvlačenje ivica za SQUARE/RECTANGLE)
-    private static final float SAFE_NON_UNIFORM_SOLID_RATIO = 0.48f; // sigurna zona kad krug/nepravilan oblik padne na jednobojnu pozadinu
+    private static final float SAFE_NON_UNIFORM_SOLID_RATIO = 0.48f; // režim kad krug/nepravilan objekat ima solidnu pozadinu (bez razvlačenja ivica)
 
     private static final int DEFAULT_BG_COLOR = Color.parseColor("#121212");
     private static final int FALLBACK_LIGHT_BG = Color.WHITE;
@@ -695,9 +697,11 @@ public class MainActivity extends AppCompatActivity {
 
         long lumaSum = 0;
         int solidCount = 0;
+        int sampledCount = 0;
         int step = Math.max(1, (w * h) / 4096);
 
         for (int i = 0; i < pixels.length; i += step) {
+            sampledCount++;
             int px = pixels[i];
             int alpha = (px >>> 24) & 0xFF;
             if (alpha >= ALPHA_SOLID_LUMA_MIN) {
@@ -707,11 +711,18 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
-        if (solidCount == 0) {
+        if (solidCount == 0 || sampledCount == 0) {
             return FALLBACK_LIGHT_BG;
         }
 
+        float solidRatio = (float) solidCount / sampledCount;
         double avgLuma = (double) lumaSum / solidCount;
+
+        // Ako su na slici samo tanke/retke linije i nisu skroz tamne, tamna pozadina daje bolju vidljivost
+        if (solidRatio <= THIN_STROKE_SOLID_RATIO_MAX && avgLuma >= THIN_STROKE_DARK_LUMA_MAX) {
+            return FALLBACK_DARK_BG;
+        }
+
         return avgLuma < SOLID_LUMA_DARK_THRESHOLD ? FALLBACK_DARK_BG : FALLBACK_LIGHT_BG;
     }
 
@@ -1073,9 +1084,11 @@ public class MainActivity extends AppCompatActivity {
 
         long sumLuma = 0;
         int count = 0;
+        int sampledCount = 0;
         int step = Math.max(1, (w * h) / 4096);
 
         for (int i = 0; i < pixels.length; i += step) {
+            sampledCount++;
             int px = pixels[i];
             int alpha = (px >>> 24) & 0xFF;
             if (alpha >= 128) {
@@ -1085,8 +1098,15 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
-        if (count == 0) return FALLBACK_LIGHT_BG;
+        if (count == 0 || sampledCount == 0) return FALLBACK_LIGHT_BG;
+        float solidRatio = (float) count / sampledCount;
         double avgLuma = (double) sumLuma / count;
+
+        // Tanke/retke linije (npr. zelene, crvene, svetlije) se bolje vide na tamnoj pozadini osim ako su baš tamne
+        if (solidRatio <= THIN_STROKE_SOLID_RATIO_MAX && avgLuma >= THIN_STROKE_DARK_LUMA_MAX) {
+            return FALLBACK_DARK_BG;
+        }
+
         return avgLuma > 150.0 ? FALLBACK_DARK_BG : FALLBACK_LIGHT_BG;
     }
 
