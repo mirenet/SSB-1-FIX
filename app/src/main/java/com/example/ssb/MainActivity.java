@@ -89,7 +89,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static final float SAFE_UNIFORM_RATIO = 0.64f;       // bezbedna zona kad postoji pozadina/okvir
     private static final float SAFE_ELEMENT_RATIO = 0.42f;       // 0.40f - 0.48f sigurna zona za nepravilan objekat na pozadini
-    private static final float SAFE_NON_UNIFORM_RATIO = 0.66f;   // 0.48f - 0.66f - 0.78f postojeci režim kad ivica nije jednolična
+    private static final float SAFE_NON_UNIFORM_RATIO = 0.48f;   // 0.48f - 0.66f - 0.78f režim kad ivica nije jednolična
 
     private static final int DEFAULT_BG_COLOR = Color.parseColor("#121212");
     private static final int FALLBACK_LIGHT_BG = Color.WHITE;
@@ -136,7 +136,7 @@ public class MainActivity extends AppCompatActivity {
     private ValueCallback<Uri[]> uploadMessage;
     private volatile boolean buildCancelled = false;
     private volatile String lastEffectivePkg;
-    
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -533,7 +533,7 @@ public class MainActivity extends AppCompatActivity {
             IconShape shape;
             BorderCheckResult borderResult = new BorderCheckResult(false, DEFAULT_BG_COLOR, 0f);
             boolean isSparseElement = false;
-            
+
             // 2. Prvo proveri da li je providan/nepravilan element; ako nije i ima čvrst obod -> kvadrat/pravougaonik
             if (!isSparseEdgeTransparentElement(workingBitmap) && hasSolidEdgeCoverage(workingBitmap, 0.15f)) {
                 shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
@@ -561,9 +561,6 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
 
-            
-
-
             boolean uniformBorder = borderResult.uniform;
             int chosenBg;
             float chosenRatio;
@@ -577,8 +574,10 @@ public class MainActivity extends AppCompatActivity {
                 chosenRatio = SAFE_ELEMENT_RATIO;
                 extraInfo = " | transparent element -> contrast bg";
             } else {
-                chosenBg = DEFAULT_BG_COLOR;
+                chosenBg = chooseDefaultContrastBackdrop(workingBitmap);
                 chosenRatio = SAFE_NON_UNIFORM_RATIO;
+                String bgTone = (chosenBg == FALLBACK_LIGHT_BG) ? "white" : "dark";
+                extraInfo = " | non-uniform fallback -> " + bgTone + " bg";
             }
 
             byte[] fgBytes = renderForegroundFromBitmap(workingBitmap, chosenRatio);
@@ -605,6 +604,35 @@ public class MainActivity extends AppCompatActivity {
                 decoded.recycle();
             }
         }
+    }
+
+    private int chooseDefaultContrastBackdrop(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return FALLBACK_LIGHT_BG;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int[] pixels = new int[w * h];
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+
+        long lumaSum = 0;
+        int visibleCount = 0;
+        int step = Math.max(1, (w * h) / 4096);
+
+        for (int i = 0; i < pixels.length; i += step) {
+            int px = pixels[i];
+            int alpha = (px >>> 24) & 0xFF;
+            if (alpha >= 128) {
+                double luma = 0.299 * Color.red(px) + 0.587 * Color.green(px) + 0.114 * Color.blue(px);
+                lumaSum += luma;
+                visibleCount++;
+            }
+        }
+
+        if (visibleCount == 0) {
+            return FALLBACK_LIGHT_BG;
+        }
+
+        double avgLuma = (double) lumaSum / visibleCount;
+        return avgLuma > 140.0 ? FALLBACK_DARK_BG : FALLBACK_LIGHT_BG;
     }
 
     private Rect findAlphaBounds(Bitmap bmp, int alphaThreshold) {
@@ -872,7 +900,6 @@ public class MainActivity extends AppCompatActivity {
         int[] pixels = new int[w * h];
         bmp.getPixels(pixels, 0, w, 0, 0, w, h);
 
-        // Provera providnosti nad celom slikom
         int transparentCount = 0;
         for (int px : pixels) {
             if (((px >>> 24) & 0xFF) < 64) {
