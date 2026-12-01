@@ -89,7 +89,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static final float SAFE_UNIFORM_RATIO = 0.64f;       // bezbedna zona kad postoji pozadina/okvir
     private static final float SAFE_ELEMENT_RATIO = 0.42f;       // 0.40f - 0.48f sigurna zona za nepravilan objekat na pozadini
-    private static final float SAFE_NON_UNIFORM_RATIO = 0.48f;   // 0.48f - 0.66f - 0.78f režim kad ivica nije jednolična
+    private static final float SAFE_NON_UNIFORM_RATIO = 0.64f;   // 0.48f - 0.66f - 0.78f režim kad ivica nije jednolična
 
     private static final int DEFAULT_BG_COLOR = Color.parseColor("#121212");
     private static final int FALLBACK_LIGHT_BG = Color.WHITE;
