@@ -84,6 +84,8 @@ public class MainActivity extends AppCompatActivity {
     private static final int ALPHA_SOFT_TRIM_THRESHOLD = 16;     // prvi trim (do prvog piksela sa svih strana)
     private static final int ALPHA_SOLID_TRIM_THRESHOLD = 210;   // drugi trim (čvršći rub za proveru kruga)
     private static final int ALPHA_BORDER_SAMPLE_MIN = 220;      // ignoriši anti-alias/poluprovidne ivice
+    private static final int ALPHA_SOLID_LUMA_MIN = 180;         // prag alfe za procenu pozadine (bela vs. crna)
+    private static final double SOLID_LUMA_DARK_THRESHOLD = 155.0; // ispod ovoga -> tamna pozadina, iznad -> bela
 
     private static final float ELEMENT_TRANSPARENT_MIN = 0.25f;  // >= 25% providnih piksela u celoj slici
 
@@ -526,7 +528,7 @@ public class MainActivity extends AppCompatActivity {
             return new IconRenderPlan(
                     raw,
                     null,
-                    DEFAULT_BG_COLOR,
+                    FALLBACK_DARK_BG,
                     SAFE_NON_UNIFORM_RATIO,
                     "[WARN] Icon decode fallback, keeping raw bytes."
             );
@@ -548,6 +550,7 @@ public class MainActivity extends AppCompatActivity {
             IconShape shape;
             BorderCheckResult borderResult = new BorderCheckResult(false, DEFAULT_BG_COLOR, 0f);
             boolean isSparseElement = false;
+            boolean matchedCircle = false;
 
             // 2. Prvo proveri da li je providan/nepravilan element; ako nije i ima čvrst obod -> kvadrat/pravougaonik
             if (!isSparseEdgeTransparentElement(workingBitmap) && hasSolidEdgeCoverage(workingBitmap, 0.15f)) {
@@ -556,7 +559,6 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 // 3. Proveravamo da li je pun krug
                 Rect secondBounds = findAlphaBounds(workingBitmap, ALPHA_SOLID_TRIM_THRESHOLD);
-                boolean matchedCircle = false;
                 if (secondBounds != null && secondBounds.width() >= 8 && secondBounds.height() >= 8) {
                     candidateCircle = cropSafe(workingBitmap, secondBounds);
                     if (looksLikeCircle(candidateCircle)) {
@@ -564,15 +566,13 @@ public class MainActivity extends AppCompatActivity {
                         shape = IconShape.CIRCLE;
                         workingBitmap = candidateCircle;
                         borderResult = measureCircleBorder(workingBitmap);
+                    } else {
+                        shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
+                        isSparseElement = isSparseEdgeTransparentElement(workingBitmap);
                     }
-                }
-
-                if (!matchedCircle) {
-                    // Nije ni pun krug -> providan/nepravilan element na kontrastnu podlogu
+                } else {
                     shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
                     isSparseElement = isSparseEdgeTransparentElement(workingBitmap);
-                } else {
-                    shape = IconShape.CIRCLE;
                 }
             }
 
@@ -582,18 +582,28 @@ public class MainActivity extends AppCompatActivity {
             float chosenRatio;
             String extraInfo = "";
 
-            if (uniformBorder) {
+            boolean isRectOrSquare = (shape == IconShape.SQUARE || shape == IconShape.RECTANGLE) && !matchedCircle;
+
+            if (isRectOrSquare && uniformBorder) {
+                // Samo za kocku/pravougaonik sa ujednačenom ivicom -> razvuci ivice na pozadinu
                 chosenBg = borderResult.color;
+                customBgBytes = renderStretchedEdgeBackdrop(workingBitmap, chosenBg);
                 chosenRatio = SAFE_UNIFORM_RATIO;
+                extraInfo = " | stretched edges bg";
             } else if (isSparseElement) {
                 chosenBg = chooseContrastBackdrop(workingBitmap);
                 chosenRatio = SAFE_ELEMENT_RATIO;
                 extraInfo = " | transparent element -> contrast bg";
+            } else if (uniformBorder) {
+                // Krug (ili detektovani krug) sa ujednačenom ivicom -> jednobojna izmerena pozadina
+                chosenBg = borderResult.color;
+                chosenRatio = SAFE_UNIFORM_RATIO;
             } else {
-                chosenBg = chooseDefaultContrastBackdrop(workingBitmap);
-                customBgBytes = renderStretchedEdgeBackdrop(workingBitmap, chosenBg);
+                // Krug / nepravilan oblik bez ujednačene ivice -> jednobojna bela ili crna pozadina (nikad razvlačenje)
+                chosenBg = chooseSolidBackdropForCircleOrFallback(workingBitmap);
                 chosenRatio = SAFE_NON_UNIFORM_RATIO;
-                extraInfo = " | non-uniform fallback -> stretched edges";
+                String tone = (chosenBg == FALLBACK_DARK_BG) ? "dark" : "light";
+                extraInfo = " | solid " + tone + " bg (no stretch)";
             }
 
             byte[] fgBytes = renderForegroundFromBitmap(workingBitmap, chosenRatio);
@@ -622,7 +632,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private int chooseDefaultContrastBackdrop(Bitmap bmp) {
+    private int chooseSolidBackdropForCircleOrFallback(Bitmap bmp) {
         if (bmp == null || bmp.isRecycled()) return FALLBACK_LIGHT_BG;
         int w = bmp.getWidth();
         int h = bmp.getHeight();
@@ -630,25 +640,25 @@ public class MainActivity extends AppCompatActivity {
         bmp.getPixels(pixels, 0, w, 0, 0, w, h);
 
         long lumaSum = 0;
-        int visibleCount = 0;
+        int solidCount = 0;
         int step = Math.max(1, (w * h) / 4096);
 
         for (int i = 0; i < pixels.length; i += step) {
             int px = pixels[i];
             int alpha = (px >>> 24) & 0xFF;
-            if (alpha >= 128) {
+            if (alpha >= ALPHA_SOLID_LUMA_MIN) {
                 double luma = 0.299 * Color.red(px) + 0.587 * Color.green(px) + 0.114 * Color.blue(px);
                 lumaSum += luma;
-                visibleCount++;
+                solidCount++;
             }
         }
 
-        if (visibleCount == 0) {
+        if (solidCount == 0) {
             return FALLBACK_LIGHT_BG;
         }
 
-        double avgLuma = (double) lumaSum / visibleCount;
-        return avgLuma > 140.0 ? FALLBACK_DARK_BG : FALLBACK_LIGHT_BG;
+        double avgLuma = (double) lumaSum / solidCount;
+        return avgLuma < SOLID_LUMA_DARK_THRESHOLD ? FALLBACK_DARK_BG : FALLBACK_LIGHT_BG;
     }
 
     private byte[] renderStretchedEdgeBackdrop(Bitmap src, int baseFallbackColor) {
