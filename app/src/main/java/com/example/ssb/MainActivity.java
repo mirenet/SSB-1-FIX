@@ -103,12 +103,20 @@ public class MainActivity extends AppCompatActivity {
 
     private static class IconRenderPlan {
         final byte[] foregroundBytes;
+        final byte[] customBackgroundBytes; // null -> koristi jednobojnu backgroundColor pozadinu
         final int backgroundColor;
         final float scaleRatio;
         final String summaryLog;
 
-        IconRenderPlan(byte[] foregroundBytes, int backgroundColor, float scaleRatio, String summaryLog) {
+        IconRenderPlan(
+                byte[] foregroundBytes,
+                byte[] customBackgroundBytes,
+                int backgroundColor,
+                float scaleRatio,
+                String summaryLog
+        ) {
             this.foregroundBytes = foregroundBytes;
+            this.customBackgroundBytes = customBackgroundBytes;
             this.backgroundColor = backgroundColor;
             this.scaleRatio = scaleRatio;
             this.summaryLog = summaryLog;
@@ -466,7 +474,9 @@ public class MainActivity extends AppCompatActivity {
             byte[] mipmapIconBytes = iconPlan != null ? iconPlan.foregroundBytes : null;
             byte[] logoIconBytes = iconPlan != null ? iconPlan.foregroundBytes : null;
             int bgColor = iconPlan != null ? iconPlan.backgroundColor : DEFAULT_BG_COLOR;
-            byte[] backIconBytes = renderBackgroundForCanvas(bgColor);
+            byte[] backIconBytes = (iconPlan != null && iconPlan.customBackgroundBytes != null)
+                    ? iconPlan.customBackgroundBytes
+                    : renderBackgroundForCanvas(bgColor);
             byte[] configBytes = buildFinalConfigBytes(configContent, startUrl, sourceApk);
 
             logToUi("[INFO] Updating AndroidManifest.xml, appConfig.js and icons..");
@@ -513,8 +523,13 @@ public class MainActivity extends AppCompatActivity {
         Bitmap decoded = BitmapFactory.decodeByteArray(raw, 0, raw.length, opts);
         if (decoded == null || decoded.isRecycled() || decoded.getWidth() <= 0 || decoded.getHeight() <= 0) {
             if (decoded != null && !decoded.isRecycled()) decoded.recycle();
-            return new IconRenderPlan(raw, DEFAULT_BG_COLOR, SAFE_NON_UNIFORM_RATIO,
-                    "[WARN] Icon decode fallback, keeping raw bytes.");
+            return new IconRenderPlan(
+                    raw,
+                    null,
+                    DEFAULT_BG_COLOR,
+                    SAFE_NON_UNIFORM_RATIO,
+                    "[WARN] Icon decode fallback, keeping raw bytes."
+            );
         }
 
         Bitmap firstTrimmed = null;
@@ -563,6 +578,7 @@ public class MainActivity extends AppCompatActivity {
 
             boolean uniformBorder = borderResult.uniform;
             int chosenBg;
+            byte[] customBgBytes = null;
             float chosenRatio;
             String extraInfo = "";
 
@@ -575,9 +591,9 @@ public class MainActivity extends AppCompatActivity {
                 extraInfo = " | transparent element -> contrast bg";
             } else {
                 chosenBg = chooseDefaultContrastBackdrop(workingBitmap);
+                customBgBytes = renderStretchedEdgeBackdrop(workingBitmap, chosenBg);
                 chosenRatio = SAFE_NON_UNIFORM_RATIO;
-                String bgTone = (chosenBg == FALLBACK_LIGHT_BG) ? "white" : "dark";
-                extraInfo = " | non-uniform fallback -> " + bgTone + " bg";
+                extraInfo = " | non-uniform fallback -> stretched edges";
             }
 
             byte[] fgBytes = renderForegroundFromBitmap(workingBitmap, chosenRatio);
@@ -592,7 +608,7 @@ public class MainActivity extends AppCompatActivity {
                     chosenRatio
             );
 
-            return new IconRenderPlan(fgBytes, chosenBg, chosenRatio, logLine);
+            return new IconRenderPlan(fgBytes, customBgBytes, chosenBg, chosenRatio, logLine);
         } finally {
             if (candidateCircle != null && candidateCircle != decoded && candidateCircle != firstTrimmed && !candidateCircle.isRecycled()) {
                 candidateCircle.recycle();
@@ -633,6 +649,80 @@ public class MainActivity extends AppCompatActivity {
 
         double avgLuma = (double) lumaSum / visibleCount;
         return avgLuma > 140.0 ? FALLBACK_DARK_BG : FALLBACK_LIGHT_BG;
+    }
+
+    private byte[] renderStretchedEdgeBackdrop(Bitmap src, int baseFallbackColor) {
+        Bitmap bg = Bitmap.createBitmap(ADAPTIVE_CANVAS_SIZE, ADAPTIVE_CANVAS_SIZE, Bitmap.Config.ARGB_8888);
+        if (src == null || src.isRecycled() || src.getWidth() <= 0 || src.getHeight() <= 0) {
+            bg.eraseColor(baseFallbackColor);
+            return bitmapToPngBytes(bg);
+        }
+
+        int w = src.getWidth();
+        int h = src.getHeight();
+        Canvas c = new Canvas(bg);
+
+        c.drawColor(findFallbackEdgeColor(src, baseFallbackColor));
+
+        int half = ADAPTIVE_CANVAS_SIZE / 2;
+
+        // Gornja ivica (1px visine) razvučena preko gornje polovine
+        Bitmap topStrip = Bitmap.createBitmap(src, 0, 0, w, 1);
+        Bitmap topScaled = Bitmap.createScaledBitmap(topStrip, ADAPTIVE_CANVAS_SIZE, half, true);
+        c.drawBitmap(topScaled, 0, 0, null);
+        topStrip.recycle();
+        topScaled.recycle();
+
+        // Donja ivica (1px visine) razvučena preko donje polovine
+        Bitmap bottomStrip = Bitmap.createBitmap(src, 0, h - 1, w, 1);
+        Bitmap bottomScaled = Bitmap.createScaledBitmap(bottomStrip, ADAPTIVE_CANVAS_SIZE, ADAPTIVE_CANVAS_SIZE - half, true);
+        c.drawBitmap(bottomScaled, 0, half, null);
+        bottomStrip.recycle();
+        bottomScaled.recycle();
+
+        // Leva ivica (1px širine) razvučena preko leve polovine
+        Bitmap leftStrip = Bitmap.createBitmap(src, 0, 0, 1, h);
+        Bitmap leftScaled = Bitmap.createScaledBitmap(leftStrip, half, ADAPTIVE_CANVAS_SIZE, true);
+        c.drawBitmap(leftScaled, 0, 0, null);
+        leftStrip.recycle();
+        leftScaled.recycle();
+
+        // Desna ivica (1px širine) razvučena preko desne polovine
+        Bitmap rightStrip = Bitmap.createBitmap(src, w - 1, 0, 1, h);
+        Bitmap rightScaled = Bitmap.createScaledBitmap(rightStrip, ADAPTIVE_CANVAS_SIZE - half, ADAPTIVE_CANVAS_SIZE, true);
+        c.drawBitmap(rightScaled, half, 0, null);
+        rightStrip.recycle();
+        rightScaled.recycle();
+
+        return bitmapToPngBytes(bg);
+    }
+
+    private int findFallbackEdgeColor(Bitmap bmp, int defaultColor) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int[] candidates = {
+                bmp.getPixel(0, 0),
+                bmp.getPixel(w - 1, 0),
+                bmp.getPixel(0, h - 1),
+                bmp.getPixel(w - 1, h - 1),
+                bmp.getPixel(w / 2, 0),
+                bmp.getPixel(w / 2, h - 1),
+                bmp.getPixel(0, h / 2),
+                bmp.getPixel(w - 1, h / 2)
+        };
+        for (int px : candidates) {
+            if (((px >>> 24) & 0xFF) >= 128) {
+                return Color.rgb(Color.red(px), Color.green(px), Color.blue(px));
+            }
+        }
+        return defaultColor;
+    }
+
+    private byte[] bitmapToPngBytes(Bitmap bmp) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
+        bmp.recycle();
+        return out.toByteArray();
     }
 
     private Rect findAlphaBounds(Bitmap bmp, int alphaThreshold) {
