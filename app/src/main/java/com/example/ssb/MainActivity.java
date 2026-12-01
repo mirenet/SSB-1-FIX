@@ -87,7 +87,9 @@ public class MainActivity extends AppCompatActivity {
     private static final int ALPHA_SOLID_LUMA_MIN = 180;         // prag alfe za procenu pozadine (bela vs. crna)
     private static final double SOLID_LUMA_DARK_THRESHOLD = 140.0; // ispod ovoga -> tamna pozadina, iznad -> bela
 
-    private static final float ELEMENT_TRANSPARENT_MIN = 0.25f;  // >= 25% providnih piksela u celoj slici
+    private static final float ELEMENT_TRANSPARENT_MIN = 0.25f;  // >= 25% providnih piksela na trimovanoj slici
+    private static final float RAW_SURE_TRANSPARENT_MIN = 0.45f; // >= 45% providnih piksela na celoj slici pre trimovanja
+    private static final float RAW_EDGE_TRANSPARENT_MIN = 0.35f; // >= 35% providnih piksela uz obod cele slike pre trimovanja
 
     private static final float SAFE_UNIFORM_RATIO = 0.64f;           // bezbedna zona kad postoji jednobojna ivica/pozadina
     private static final float SAFE_ELEMENT_RATIO = 0.42f;           // 0.40f - 0.48f sigurna zona za nepravilan objekat na pozadini
@@ -539,6 +541,9 @@ public class MainActivity extends AppCompatActivity {
         Bitmap candidateCircle = null;
 
         try {
+            // Provera cele slike pre trimovanja: da li je 99% sigurno providna
+            boolean sureTransparentWhole = isSurelyTransparentWholeImage(decoded);
+
             // 1. Prvi trim: odsecanje viška providnih ivica
             Rect firstBounds = findAlphaBounds(decoded, ALPHA_SOFT_TRIM_THRESHOLD);
             firstTrimmed = cropSafe(decoded, firstBounds);
@@ -550,11 +555,14 @@ public class MainActivity extends AppCompatActivity {
 
             IconShape shape;
             BorderCheckResult borderResult = new BorderCheckResult(false, DEFAULT_BG_COLOR, 0f);
-            boolean isSparseElement = false;
+            boolean isSparseElement = sureTransparentWhole;
             boolean matchedCircle = false;
 
-            // 2. Prvo proveri da li je providan/nepravilan element; ako nije i ima čvrst obod -> kvadrat/pravougaonik
-            if (!isSparseEdgeTransparentElement(workingBitmap) && hasSolidEdgeCoverage(workingBitmap, 0.15f)) {
+            // 2. Ako je 99% sigurno providna cela slika -> tretiramo je kao providan objekat (bez razvlačenja ivica)
+            if (sureTransparentWhole) {
+                shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
+                isSparseElement = true;
+            } else if (!isSparseEdgeTransparentElement(workingBitmap) && hasSolidEdgeCoverage(workingBitmap, 0.15f)) {
                 shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
                 borderResult = measureUniformBorder(workingBitmap);
             } else {
@@ -585,17 +593,19 @@ public class MainActivity extends AppCompatActivity {
 
             boolean isSquareOrRectangle = !matchedCircle && (shape == IconShape.SQUARE || shape == IconShape.RECTANGLE);
 
-            if (uniformBorder) {
+            if (isSparseElement) {
+                chosenBg = chooseContrastBackdrop(workingBitmap);
+                customBgBytes = null;
+                chosenRatio = SAFE_ELEMENT_RATIO;
+                extraInfo = sureTransparentWhole
+                        ? " | sure transparent whole image -> contrast bg"
+                        : " | transparent element -> contrast bg";
+            } else if (uniformBorder) {
                 // Ujednačena ivica (za SQUARE, RECTANGLE i CIRCLE): koristi izmerenu boju pozadine bez razvlačenja
                 chosenBg = borderResult.color;
                 customBgBytes = null;
                 chosenRatio = SAFE_UNIFORM_RATIO;
                 extraInfo = " | uniform border -> solid edge color";
-            } else if (isSparseElement) {
-                chosenBg = chooseContrastBackdrop(workingBitmap);
-                customBgBytes = null;
-                chosenRatio = SAFE_ELEMENT_RATIO;
-                extraInfo = " | transparent element -> contrast bg";
             } else if (isSquareOrRectangle) {
                 // Neujednačena ivica samo za SQUARE i RECTANGLE: razvlači ivice
                 chosenBg = chooseSolidBackdropForCircleOrFallback(workingBitmap);
@@ -634,6 +644,46 @@ public class MainActivity extends AppCompatActivity {
                 decoded.recycle();
             }
         }
+    }
+
+    private boolean isSurelyTransparentWholeImage(Bitmap rawBmp) {
+        if (rawBmp == null || rawBmp.isRecycled()) return false;
+        int w = rawBmp.getWidth();
+        int h = rawBmp.getHeight();
+        if (w < 4 || h < 4) return false;
+
+        int[] pixels = new int[w * h];
+        rawBmp.getPixels(pixels, 0, w, 0, 0, w, h);
+
+        int totalTransparent = 0;
+        for (int px : pixels) {
+            if (((px >>> 24) & 0xFF) < 64) {
+                totalTransparent++;
+            }
+        }
+        float totalRatio = (float) totalTransparent / pixels.length;
+        if (totalRatio < RAW_SURE_TRANSPARENT_MIN) {
+            return false;
+        }
+
+        int edgeTransparent = 0;
+        int edgeSamples = 0;
+        int stepX = Math.max(1, w / 64);
+        int stepY = Math.max(1, h / 64);
+
+        for (int x = 0; x < w; x += stepX) {
+            if (((pixels[x] >>> 24) & 0xFF) < 64) edgeTransparent++;
+            if (((pixels[(h - 1) * w + x] >>> 24) & 0xFF) < 64) edgeTransparent++;
+            edgeSamples += 2;
+        }
+        for (int y = 0; y < h; y += stepY) {
+            if (((pixels[y * w] >>> 24) & 0xFF) < 64) edgeTransparent++;
+            if (((pixels[y * w + (w - 1)] >>> 24) & 0xFF) < 64) edgeTransparent++;
+            edgeSamples += 2;
+        }
+
+        float edgeRatio = edgeSamples > 0 ? (float) edgeTransparent / edgeSamples : 0f;
+        return edgeRatio >= RAW_EDGE_TRANSPARENT_MIN;
     }
 
     private int chooseSolidBackdropForCircleOrFallback(Bitmap bmp) {
