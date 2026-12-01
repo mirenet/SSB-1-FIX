@@ -569,7 +569,7 @@ public class MainActivity extends AppCompatActivity {
                 shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
                 borderResult = measureUniformBorder(workingBitmap);
             } else {
-                // 3. Proveravamo da li je pun krug
+                // 3. Proveravamo da li spoljna ivica predstavlja pravi zatvoren krug
                 Rect secondBounds = findAlphaBounds(workingBitmap, ALPHA_SOLID_TRIM_THRESHOLD);
                 if (secondBounds != null && secondBounds.width() >= 8 && secondBounds.height() >= 8) {
                     candidateCircle = cropSafe(workingBitmap, secondBounds);
@@ -604,7 +604,7 @@ public class MainActivity extends AppCompatActivity {
                         ? " | sure transparent whole image -> contrast bg"
                         : " | transparent element -> contrast bg";
             } else if (uniformBorder) {
-                // Ujednačena ivica (za SQUARE, RECTANGLE i CIRCLE): koristi izmerenu boju pozadine bez razvlačenja
+                // Ujednačena ivica (za SQUARE, RECTANGLE i pravi CIRCLE): koristi izmerenu boju pozadine bez razvlačenja
                 chosenBg = borderResult.color;
                 customBgBytes = null;
                 chosenRatio = SAFE_UNIFORM_RATIO;
@@ -616,7 +616,7 @@ public class MainActivity extends AppCompatActivity {
                 customBgBytes = renderStretchedEdgeBackdrop(workingBitmap, chosenBg);
                 extraInfo = " | non-uniform -> stretched edges (" + shape.name() + ")";
             } else {
-                // CIRCLE i ostali slučajevi bez ujednačene ivice: jednobojna pozadina bez razvlačenja
+                // Ne-krug bez ujednačene ivice: koristi postojeću logiku (bela favorit, tamna kad treba)
                 chosenBg = chooseSolidBackdropForCircleOrFallback(workingBitmap);
                 chosenRatio = SAFE_NON_UNIFORM_SOLID_RATIO;
                 String tone = (chosenBg == FALLBACK_DARK_BG) ? "dark" : "light";
@@ -845,8 +845,9 @@ public class MainActivity extends AppCompatActivity {
         int h = bmp.getHeight();
         if (w < 12 || h < 12) return false;
 
+        // 1. Spoljašnji okvir mora biti blizu kvadrata (bez jajastih/elipsastih oblika)
         float ratioWH = (float) Math.max(w, h) / Math.min(w, h);
-        if (ratioWH > 1.22f) return false;
+        if (ratioWH > 1.12f) return false;
 
         int[] pixels = new int[w * h];
         bmp.getPixels(pixels, 0, w, 0, 0, w, h);
@@ -860,10 +861,11 @@ public class MainActivity extends AppCompatActivity {
         }
 
         float fillRatio = (float) solidCount / totalPixels;
-        if (fillRatio < 0.62f || fillRatio > 0.88f) {
+        if (fillRatio < 0.68f || fillRatio > 0.86f) {
             return false;
         }
 
+        // 2. Uglovi moraju biti skoro prazni
         int cornerPatch = Math.max(2, Math.min(w, h) / 7);
         int cornerSolid = 0;
         int cornerTotal = 0;
@@ -888,7 +890,73 @@ public class MainActivity extends AppCompatActivity {
         }
 
         float cornerSolidRatio = cornerTotal > 0 ? (float) cornerSolid / cornerTotal : 1f;
-        return cornerSolidRatio <= 0.18f;
+        if (cornerSolidRatio > 0.12f) {
+            return false;
+        }
+
+        // 3. Radijalni test spoljašnje ivice (36 pravaca oko centra na svakih 10 stepeni)
+        float cx = (w - 1) / 2f;
+        float cy = (h - 1) / 2f;
+        int maxSteps = (int) Math.ceil(Math.min(cx, cy));
+        if (maxSteps < 4) return false;
+
+        int angles = 36;
+        float[] radii = new float[angles];
+        int validRays = 0;
+        float sumR = 0f;
+
+        for (int i = 0; i < angles; i++) {
+            double rad = Math.toRadians(i * (360.0 / angles));
+            double cos = Math.cos(rad);
+            double sin = Math.sin(rad);
+
+            float foundR = -1f;
+            for (int step = maxSteps; step >= 1; step--) {
+                int pxX = Math.round((float) (cx + step * cos));
+                int pxY = Math.round((float) (cy + step * sin));
+                if (pxX < 0 || pxX >= w || pxY < 0 || pxY >= h) continue;
+
+                int alpha = (pixels[pxY * w + pxX] >>> 24) & 0xFF;
+                if (alpha >= ALPHA_SOLID_TRIM_THRESHOLD) {
+                    foundR = step;
+                    break;
+                }
+            }
+
+            radii[i] = foundR;
+            if (foundR > 0f) {
+                validRays++;
+                sumR += foundR;
+            }
+        }
+
+        if (validRays < angles - 2) {
+            return false;
+        }
+
+        float meanR = sumR / validRays;
+        if (meanR <= 0f) return false;
+
+        int consistentRays = 0;
+        float minR = Float.MAX_VALUE;
+        float maxR = 0f;
+
+        for (float r : radii) {
+            if (r <= 0f) continue;
+            if (r < minR) minR = r;
+            if (r > maxR) maxR = r;
+
+            if (Math.abs(r - meanR) <= meanR * 0.15f) {
+                consistentRays++;
+            }
+        }
+
+        if (maxR > 0f && (minR / maxR) < 0.78f) {
+            return false;
+        }
+
+        float consistencyRatio = (float) consistentRays / validRays;
+        return consistencyRatio >= 0.85f;
     }
 
     private boolean hasSolidEdgeCoverage(Bitmap bmp, float minSolidRatio) {
