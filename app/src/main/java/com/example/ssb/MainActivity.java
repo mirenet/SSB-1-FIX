@@ -89,7 +89,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static final float ELEMENT_TRANSPARENT_MIN = 0.25f;  // >= 25% providnih piksela u celoj slici
 
-    private static final float SAFE_UNIFORM_RATIO = 0.64f;           // bezbedna zona kad postoji pozadina/okvir
+    private static final float SAFE_UNIFORM_RATIO = 0.64f;           // bezbedna zona kad postoji jednobojna ivica/pozadina
     private static final float SAFE_ELEMENT_RATIO = 0.42f;           // 0.40f - 0.48f sigurna zona za nepravilan objekat na pozadini
     private static final float SAFE_NON_UNIFORM_RATIO = 0.64f;       // režim kad ivica nije jednolična (razvlačenje ivica za SQUARE/RECTANGLE)
     private static final float SAFE_NON_UNIFORM_SOLID_RATIO = 0.48f; // sigurna zona kad krug/nepravilan oblik padne na jednobojnu pozadinu
@@ -586,29 +586,28 @@ public class MainActivity extends AppCompatActivity {
             boolean isSquareOrRectangle = !matchedCircle && (shape == IconShape.SQUARE || shape == IconShape.RECTANGLE);
 
             if (uniformBorder) {
+                // Ujednačena ivica (za SQUARE, RECTANGLE i CIRCLE): koristi izmerenu boju pozadine bez razvlačenja
                 chosenBg = borderResult.color;
+                customBgBytes = null;
                 chosenRatio = SAFE_UNIFORM_RATIO;
-                if (isSquareOrRectangle) {
-                    customBgBytes = renderStretchedEdgeBackdrop(workingBitmap, chosenBg);
-                    extraInfo = " | stretched edges (uniform)";
-                }
+                extraInfo = " | uniform border -> solid edge color";
             } else if (isSparseElement) {
                 chosenBg = chooseContrastBackdrop(workingBitmap);
+                customBgBytes = null;
                 chosenRatio = SAFE_ELEMENT_RATIO;
                 extraInfo = " | transparent element -> contrast bg";
-            } else {
-                // Pao u fallback mod: razvlači ivice (SAFE_NON_UNIFORM_RATIO) samo ako je SQUARE ili RECTANGLE,
-                // a za CIRCLE / ostale oblike stavlja jednobojnu belu ili tamnu pozadinu sa manjim SAFE_NON_UNIFORM_SOLID_RATIO
+            } else if (isSquareOrRectangle) {
+                // Neujednačena ivica samo za SQUARE i RECTANGLE: razvlači ivice
                 chosenBg = chooseSolidBackdropForCircleOrFallback(workingBitmap);
-                if (isSquareOrRectangle) {
-                    chosenRatio = SAFE_NON_UNIFORM_RATIO;
-                    customBgBytes = renderStretchedEdgeBackdrop(workingBitmap, chosenBg);
-                    extraInfo = " | fallback -> stretched edges (" + shape.name() + ")";
-                } else {
-                    chosenRatio = SAFE_NON_UNIFORM_SOLID_RATIO;
-                    String tone = (chosenBg == FALLBACK_DARK_BG) ? "dark" : "light";
-                    extraInfo = " | fallback -> solid " + tone + " bg (" + shape.name() + ")";
-                }
+                chosenRatio = SAFE_NON_UNIFORM_RATIO;
+                customBgBytes = renderStretchedEdgeBackdrop(workingBitmap, chosenBg);
+                extraInfo = " | non-uniform -> stretched edges (" + shape.name() + ")";
+            } else {
+                // CIRCLE i ostali slučajevi bez ujednačene ivice: jednobojna pozadina bez razvlačenja
+                chosenBg = chooseSolidBackdropForCircleOrFallback(workingBitmap);
+                chosenRatio = SAFE_NON_UNIFORM_SOLID_RATIO;
+                String tone = (chosenBg == FALLBACK_DARK_BG) ? "dark" : "light";
+                extraInfo = " | non-uniform -> solid " + tone + " bg (" + shape.name() + ")";
             }
 
             byte[] fgBytes = renderForegroundFromBitmap(workingBitmap, chosenRatio);
