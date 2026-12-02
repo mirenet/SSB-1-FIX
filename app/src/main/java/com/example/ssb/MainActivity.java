@@ -90,13 +90,13 @@ public class MainActivity extends AppCompatActivity {
     private static final double THIN_STROKE_DARK_LUMA_MAX = 75.0;   // ako su tanke linije baš tamne (< 75), zadrži belu pozadinu
     private static final double CONTRAST_LUMA_DARK_THRESHOLD = 185.0; // viši prag za kontrastnu podlogu -> češće bela, crna samo za baš svetle
 
-    // Strogi parametri samo za pravi puni jednobojni krug bez prekida i spoljašnjih dodataka
-    private static final float CIRCLE_MAX_ASPECT = 1.07f;          // mora biti skoro tačan 1:1 krug (ne jajast/elipsast)
-    private static final float CIRCLE_MIN_SOLID_INSIDE = 0.97f;    // unutar kruga mora biti skoro 100% puno (bez rupa/izreza)
-    private static final float CIRCLE_MAX_OUTER_SPILL = 0.02f;     // van radijusa kruga najviše 2% čvrstih piksela (bez kvačica/repova)
-    private static final float CIRCLE_MIN_PERIMETER_SOLID = 0.92f; // obod kruga mora biti zatvoren (bez prekida kao Thunderbird/Mozilla)
-    private static final float CIRCLE_COLOR_UNIFORM_MIN = 0.90f;   // >= 90% uzoraka po krugu mora imati istu boju
-    private static final int CIRCLE_COLOR_TOLERANCE = 26;          // tolerancija nijanse unutar čvrstog kruga
+    // Parametri za krug prepoznat po spoljašnjoj geometriji i ivici (bez obzira šta je unutra)
+    private static final float CIRCLE_MAX_ASPECT = 1.07f;           // bez jajastih/elipsastih oblika
+    private static final float CIRCLE_MAX_OUTER_SPILL = 0.015f;     // van kruga najviše 1.5% piksela (odbacuje Messenger kvačicu)
+    private static final float CIRCLE_MIN_CLOSED_RAYS = 0.96f;      // >= 96% pravaca ima čvrstu ivicu (odbacuje Thunderbird/Mozilla prekide)
+    private static final float CIRCLE_MAX_RADIUS_DEVIATION = 0.06f; // odstupanje radijusa <= 6% po celom krugu (strogo okrugao oblik)
+    private static final float CIRCLE_EDGE_UNIFORM_MIN = 0.88f;     // >= 88% piksela na spoljašnjem prstenu kruga iste boje
+    private static final int CIRCLE_EDGE_COLOR_TOLERANCE = 26;      // tolerancija nijanse na prstenu kruga
 
     private static final float ELEMENT_TRANSPARENT_MIN = 0.25f;  // >= 25% providnih piksela na trimovanoj slici
     private static final float RAW_SURE_TRANSPARENT_MIN = 0.45f; // >= 45% providnih piksela na celoj slici pre trimovanja
@@ -140,27 +140,16 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private static class CircleAnalysis {
-        final boolean isSolidUniformCircle;
-        final int color;
-        final float uniformityRatio;
-        final float insideSolidRatio;
-        final float outerSpillRatio;
-        final float perimeterSolidRatio;
+        final boolean isCircle;
+        final boolean hasUniformEdge;
+        final int edgeColor;
+        final float edgeUniformityRatio;
 
-        CircleAnalysis(
-                boolean isSolidUniformCircle,
-                int color,
-                float uniformityRatio,
-                float insideSolidRatio,
-                float outerSpillRatio,
-                float perimeterSolidRatio
-        ) {
-            this.isSolidUniformCircle = isSolidUniformCircle;
-            this.color = color;
-            this.uniformityRatio = uniformityRatio;
-            this.insideSolidRatio = insideSolidRatio;
-            this.outerSpillRatio = outerSpillRatio;
-            this.perimeterSolidRatio = perimeterSolidRatio;
+        CircleAnalysis(boolean isCircle, boolean hasUniformEdge, int edgeColor, float edgeUniformityRatio) {
+            this.isCircle = isCircle;
+            this.hasUniformEdge = hasUniformEdge;
+            this.edgeColor = edgeColor;
+            this.edgeUniformityRatio = edgeUniformityRatio;
         }
     }
 
@@ -591,19 +580,25 @@ public class MainActivity extends AppCompatActivity {
             IconShape shape;
             BorderCheckResult borderResult = new BorderCheckResult(false, DEFAULT_BG_COLOR, 0f);
             boolean isSparseElement = sureTransparentWhole;
-            boolean matchedStrictSolidCircle = false;
+            boolean matchedCircle = false;
+            boolean circleHasUniformEdge = false;
 
-            // 2. Proveravamo da li slika predstavlja strogo pun, zatvoren krug ujednačene boje
+            // 2. Provera kruga po spoljašnjoj konturi i spoljnom prstenu (unutrašnjost može imati rupe/tekst/znak)
             Rect secondBounds = findAlphaBounds(workingBitmap, ALPHA_SOLID_TRIM_THRESHOLD);
             if (secondBounds != null && secondBounds.width() >= 16 && secondBounds.height() >= 16) {
                 candidateCircle = cropSafe(workingBitmap, secondBounds);
-                CircleAnalysis circleAnalysis = analyzeStrictSolidCircle(candidateCircle);
-                if (circleAnalysis.isSolidUniformCircle) {
-                    matchedStrictSolidCircle = true;
+                CircleAnalysis circleAnalysis = analyzeCircleByOuterEdge(candidateCircle);
+                if (circleAnalysis.isCircle) {
+                    matchedCircle = true;
+                    circleHasUniformEdge = circleAnalysis.hasUniformEdge;
                     shape = IconShape.CIRCLE;
                     workingBitmap = candidateCircle;
                     isSparseElement = false;
-                    borderResult = new BorderCheckResult(true, circleAnalysis.color, circleAnalysis.uniformityRatio);
+                    borderResult = new BorderCheckResult(
+                            circleAnalysis.hasUniformEdge,
+                            circleAnalysis.edgeColor,
+                            circleAnalysis.edgeUniformityRatio
+                    );
                 } else {
                     shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
                 }
@@ -611,8 +606,8 @@ public class MainActivity extends AppCompatActivity {
                 shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
             }
 
-            // Ako nije strogi puni jednobojni krug, primenjujemo standardne provere oblika i ivica
-            if (!matchedStrictSolidCircle) {
+            // 3. Ako nije prepoznat kao krug po ivici, primenjujemo standardne provere
+            if (!matchedCircle) {
                 if (sureTransparentWhole) {
                     shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
                     isSparseElement = true;
@@ -632,14 +627,14 @@ public class MainActivity extends AppCompatActivity {
             float chosenRatio;
             String extraInfo = "";
 
-            boolean isSquareOrRectangle = !matchedStrictSolidCircle && (shape == IconShape.SQUARE || shape == IconShape.RECTANGLE);
+            boolean isSquareOrRectangle = !matchedCircle && (shape == IconShape.SQUARE || shape == IconShape.RECTANGLE);
 
-            if (matchedStrictSolidCircle) {
-                // Pravi puni jednobojni krug: ista ujednačena boja kruga kao pozadina, bez razvlačenja ivica
+            if (matchedCircle && circleHasUniformEdge) {
+                // Krug sa ujednačenom bojom spoljašnje ivice: pozadina iste boje, bez razvlačenja ivica
                 chosenBg = borderResult.color;
                 customBgBytes = null;
                 chosenRatio = SAFE_UNIFORM_RATIO;
-                extraInfo = " | strict solid uniform circle -> matching solid bg";
+                extraInfo = " | circle uniform outer ring -> matching solid bg";
             } else if (isSparseElement) {
                 chosenBg = chooseContrastBackdrop(workingBitmap);
                 customBgBytes = null;
@@ -690,20 +685,20 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private CircleAnalysis analyzeStrictSolidCircle(Bitmap bmp) {
+    private CircleAnalysis analyzeCircleByOuterEdge(Bitmap bmp) {
         if (bmp == null || bmp.isRecycled()) {
-            return new CircleAnalysis(false, DEFAULT_BG_COLOR, 0f, 0f, 1f, 0f);
+            return new CircleAnalysis(false, false, DEFAULT_BG_COLOR, 0f);
         }
         int w = bmp.getWidth();
         int h = bmp.getHeight();
         if (w < 16 || h < 16) {
-            return new CircleAnalysis(false, DEFAULT_BG_COLOR, 0f, 0f, 1f, 0f);
+            return new CircleAnalysis(false, false, DEFAULT_BG_COLOR, 0f);
         }
 
-        // 1. Mora biti veoma blizu tačnog 1:1 kruga (bez jajastog/elipsastog oblika)
+        // 1. Mora biti približno 1:1 (bez jajastih/elipsastih oblika)
         float aspect = (float) Math.max(w, h) / Math.min(w, h);
         if (aspect > CIRCLE_MAX_ASPECT) {
-            return new CircleAnalysis(false, DEFAULT_BG_COLOR, 0f, 0f, 1f, 0f);
+            return new CircleAnalysis(false, false, DEFAULT_BG_COLOR, 0f);
         }
 
         int[] pixels = new int[w * h];
@@ -711,93 +706,125 @@ public class MainActivity extends AppCompatActivity {
 
         float cx = (w - 1) / 2f;
         float cy = (h - 1) / 2f;
-        float radius = Math.min(w, h) / 2f;
+        float expectedR = Math.min(w, h) / 2f;
 
-        float innerRadiusSq = (radius * 0.90f) * (radius * 0.90f);
-        float outerRadiusSq = (radius * 1.03f) * (radius * 1.03f);
-
-        int insideTotal = 0;
-        int insideSolid = 0;
+        // 2. Provera da van kruga nema nikakvih kvačica/repova (npr. Messenger oblačić)
+        float outerLimitSq = (expectedR * 1.03f) * (expectedR * 1.03f);
         int outsideTotal = 0;
         int outsideSolid = 0;
-        List<Integer> colorSamples = new ArrayList<>();
 
         for (int y = 0; y < h; y++) {
             float dy = y - cy;
             for (int x = 0; x < w; x++) {
                 float dx = x - cx;
-                float distSq = dx * dx + dy * dy;
-                int px = pixels[y * w + x];
-                int alpha = (px >>> 24) & 0xFF;
-                boolean solid = alpha >= ALPHA_SOLID_TRIM_THRESHOLD;
-
-                if (distSq <= innerRadiusSq) {
-                    insideTotal++;
-                    if (solid) {
-                        insideSolid++;
-                        if (((x + y) % 2) == 0) {
-                            colorSamples.add(Color.rgb(Color.red(px), Color.green(px), Color.blue(px)));
-                        }
-                    }
-                } else if (distSq > outerRadiusSq) {
+                if (dx * dx + dy * dy > outerLimitSq) {
                     outsideTotal++;
-                    if (solid) {
+                    int alpha = (pixels[y * w + x] >>> 24) & 0xFF;
+                    if (alpha >= ALPHA_SOLID_TRIM_THRESHOLD) {
                         outsideSolid++;
                     }
                 }
             }
         }
 
-        if (insideTotal == 0 || colorSamples.size() < 20) {
-            return new CircleAnalysis(false, DEFAULT_BG_COLOR, 0f, 0f, 1f, 0f);
+        float outerSpill = outsideTotal > 0 ? (float) outsideSolid / outsideTotal : 0f;
+        if (outerSpill > CIRCLE_MAX_OUTER_SPILL) {
+            return new CircleAnalysis(false, false, DEFAULT_BG_COLOR, 0f);
         }
 
-        float insideSolidRatio = (float) insideSolid / insideTotal;
-        float outerSpillRatio = outsideTotal > 0 ? (float) outsideSolid / outsideTotal : 0f;
-
-        // Nema rupa/prekida unutra i nema spoljašnjih kvačica/repova van kruga
-        if (insideSolidRatio < CIRCLE_MIN_SOLID_INSIDE || outerSpillRatio > CIRCLE_MAX_OUTER_SPILL) {
-            return new CircleAnalysis(false, DEFAULT_BG_COLOR, 0f, insideSolidRatio, outerSpillRatio, 0f);
-        }
-
-        // 2. Provera zatvorenosti oboda po punih 360 stepeni (nema prekida kao Thunderbird/Mozilla)
-        int angles = 72;
-        int closedPerimeterAngles = 0;
-        float probeRadius = radius * 0.95f;
+        // 3. Radijalna provera spoljašnje ivice na 120 uglova (na svaka 3 stepena)
+        // Gleda se samo spoljašnji rub -> rupe, slova i simboli u sredini ne smetaju
+        int angles = 120;
+        float[] outerRadii = new float[angles];
+        int hitCount = 0;
+        float sumR = 0f;
+        int maxSearchStep = Math.round(expectedR) + 1;
+        int minInnerStep = Math.max(1, Math.round(expectedR * 0.75f));
 
         for (int i = 0; i < angles; i++) {
             double rad = Math.toRadians(i * (360.0 / angles));
-            int pxX = Math.round((float) (cx + probeRadius * Math.cos(rad)));
-            int pxY = Math.round((float) (cy + probeRadius * Math.sin(rad)));
-            if (pxX >= 0 && pxX < w && pxY >= 0 && pxY < h) {
+            double cos = Math.cos(rad);
+            double sin = Math.sin(rad);
+
+            float foundR = -1f;
+            for (int step = maxSearchStep; step >= minInnerStep; step--) {
+                int pxX = Math.round((float) (cx + step * cos));
+                int pxY = Math.round((float) (cy + step * sin));
+                if (pxX < 0 || pxX >= w || pxY < 0 || pxY >= h) continue;
+
                 int alpha = (pixels[pxY * w + pxX] >>> 24) & 0xFF;
                 if (alpha >= ALPHA_SOLID_TRIM_THRESHOLD) {
-                    closedPerimeterAngles++;
+                    foundR = step;
+                    break;
+                }
+            }
+
+            outerRadii[i] = foundR;
+            if (foundR > 0f) {
+                hitCount++;
+                sumR += foundR;
+            }
+        }
+
+        // Ako ima prekida na spoljnoj ivici (kao Thunderbird / Mozilla), hitCount pada
+        float closedRatio = (float) hitCount / angles;
+        if (closedRatio < CIRCLE_MIN_CLOSED_RAYS || hitCount == 0) {
+            return new CircleAnalysis(false, false, DEFAULT_BG_COLOR, 0f);
+        }
+
+        float meanR = sumR / hitCount;
+        int consistentAngles = 0;
+        float maxDeviation = meanR * CIRCLE_MAX_RADIUS_DEVIATION;
+
+        for (float r : outerRadii) {
+            if (r > 0f && Math.abs(r - meanR) <= maxDeviation) {
+                consistentAngles++;
+            }
+        }
+
+        float shapeConsistency = (float) consistentAngles / hitCount;
+        if (shapeConsistency < 0.94f) {
+            return new CircleAnalysis(false, false, DEFAULT_BG_COLOR, 0f);
+        }
+
+        // 4. Uzorkovanje boje isključivo na spoljašnjem prstenu kruga (87% - 93% radijusa)
+        List<Integer> ringSamples = new ArrayList<>();
+        float[] ringFractions = new float[]{0.87f, 0.90f, 0.93f};
+
+        for (int i = 0; i < angles; i++) {
+            double rad = Math.toRadians(i * (360.0 / angles));
+            double cos = Math.cos(rad);
+            double sin = Math.sin(rad);
+
+            for (float frac : ringFractions) {
+                float sampleR = meanR * frac;
+                int pxX = Math.round((float) (cx + sampleR * cos));
+                int pxY = Math.round((float) (cy + sampleR * sin));
+                if (pxX >= 0 && pxX < w && pxY >= 0 && pxY < h) {
+                    int px = pixels[pxY * w + pxX];
+                    int alpha = (px >>> 24) & 0xFF;
+                    if (alpha >= ALPHA_BORDER_SAMPLE_MIN) {
+                        ringSamples.add(Color.rgb(Color.red(px), Color.green(px), Color.blue(px)));
+                    }
                 }
             }
         }
 
-        float perimeterSolidRatio = (float) closedPerimeterAngles / angles;
-        if (perimeterSolidRatio < CIRCLE_MIN_PERIMETER_SOLID) {
-            return new CircleAnalysis(false, DEFAULT_BG_COLOR, 0f, insideSolidRatio, outerSpillRatio, perimeterSolidRatio);
+        if (ringSamples.size() < 30) {
+            return new CircleAnalysis(true, false, DEFAULT_BG_COLOR, 0f);
         }
 
-        // 3. Provera ujednačene (solidne) boje po celom krugu
-        int step = Math.max(1, colorSamples.size() / 256);
-        int bestColor = colorSamples.get(0);
+        int bestColor = ringSamples.get(0);
         int bestMatches = 0;
-        int tolSq = CIRCLE_COLOR_TOLERANCE * CIRCLE_COLOR_TOLERANCE;
-        int checked = 0;
+        int tolSq = CIRCLE_EDGE_COLOR_TOLERANCE * CIRCLE_EDGE_COLOR_TOLERANCE;
 
-        for (int i = 0; i < colorSamples.size(); i += step) {
-            int cand = colorSamples.get(i);
+        for (int cand : ringSamples) {
             int r1 = Color.red(cand);
             int g1 = Color.green(cand);
             int b1 = Color.blue(cand);
             int matches = 0;
 
-            for (int j = 0; j < colorSamples.size(); j += step) {
-                int s = colorSamples.get(j);
+            for (int s : ringSamples) {
                 int dr = r1 - Color.red(s);
                 int dg = g1 - Color.green(s);
                 int db = b1 - Color.blue(s);
@@ -806,24 +833,16 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
 
-            checked++;
             if (matches > bestMatches) {
                 bestMatches = matches;
                 bestColor = cand;
             }
         }
 
-        float uniformityRatio = checked > 0 ? (float) bestMatches / checked : 0f;
-        boolean isUniform = uniformityRatio >= CIRCLE_COLOR_UNIFORM_MIN;
+        float edgeUniformity = (float) bestMatches / ringSamples.size();
+        boolean uniformEdge = edgeUniformity >= CIRCLE_EDGE_UNIFORM_MIN;
 
-        return new CircleAnalysis(
-                isUniform,
-                bestColor,
-                uniformityRatio,
-                insideSolidRatio,
-                outerSpillRatio,
-                perimeterSolidRatio
-        );
+        return new CircleAnalysis(true, uniformEdge, bestColor, edgeUniformity);
     }
 
     private boolean isSurelyTransparentWholeImage(Bitmap rawBmp) {
