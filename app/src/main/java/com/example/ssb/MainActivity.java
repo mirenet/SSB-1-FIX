@@ -566,6 +566,7 @@ public class MainActivity extends AppCompatActivity {
         Bitmap candidateCircle = null;
 
         try {
+            // Provera cele slike pre trimovanja: da li je 99% sigurno providna
             boolean sureTransparentWhole = isSurelyTransparentWholeImage(decoded);
 
             // 1. Prvi trim: odsecanje viška providnih ivica
@@ -583,41 +584,41 @@ public class MainActivity extends AppCompatActivity {
             boolean matchedCircle = false;
             boolean circleHasUniformEdge = false;
 
-            // 2. Provera kruga po spoljašnjoj konturi i spoljnom prstenu (unutrašnjost može imati rupe/tekst/znak)
-            Rect secondBounds = findAlphaBounds(workingBitmap, ALPHA_SOLID_TRIM_THRESHOLD);
-            if (secondBounds != null && secondBounds.width() >= 16 && secondBounds.height() >= 16) {
-                candidateCircle = cropSafe(workingBitmap, secondBounds);
-                CircleAnalysis circleAnalysis = analyzeCircleByOuterEdge(candidateCircle);
-                if (circleAnalysis.isCircle) {
-                    matchedCircle = true;
-                    circleHasUniformEdge = circleAnalysis.hasUniformEdge;
-                    shape = IconShape.CIRCLE;
-                    workingBitmap = candidateCircle;
-                    isSparseElement = false;
-                    borderResult = new BorderCheckResult(
-                            circleAnalysis.hasUniformEdge,
-                            circleAnalysis.edgeColor,
-                            circleAnalysis.edgeUniformityRatio
-                    );
-                } else {
-                    shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
-                }
-            } else {
+            // Redosled kao u starom kodu:
+            // 2. Ako je 99% sigurno providna cela slika -> providan objekat
+            if (sureTransparentWhole) {
                 shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
-            }
-
-            // 3. Ako nije prepoznat kao krug po ivici, primenjujemo standardne provere
-            if (!matchedCircle) {
-                if (sureTransparentWhole) {
-                    shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
-                    isSparseElement = true;
-                } else if (!isSparseEdgeTransparentElement(workingBitmap) && hasSolidEdgeCoverage(workingBitmap, 0.15f)) {
-                    shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
-                    isSparseElement = false;
-                    borderResult = measureUniformBorder(workingBitmap);
+                isSparseElement = true;
+            } else if (!isSparseEdgeTransparentElement(workingBitmap) && hasSolidEdgeCoverage(workingBitmap, 0.15f)) {
+                // 3. Ako nije providan element i ima pokrivenost ivica -> provera jednolične ivice pravougaonika
+                shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
+                borderResult = measureUniformBorder(workingBitmap);
+            } else if (isSparseEdgeTransparentElement(workingBitmap)) {
+                // 4. Providan element -> kontrastna pozadina
+                shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
+                isSparseElement = true;
+            } else {
+                // 5. Proveravamo da li spoljna ivica i prsten predstavljaju krug (bez obzira na sadržaj unutra)
+                Rect secondBounds = findAlphaBounds(workingBitmap, ALPHA_SOLID_TRIM_THRESHOLD);
+                if (secondBounds != null && secondBounds.width() >= 16 && secondBounds.height() >= 16) {
+                    candidateCircle = cropSafe(workingBitmap, secondBounds);
+                    CircleAnalysis circleAnalysis = analyzeCircleByOuterEdge(candidateCircle);
+                    if (circleAnalysis.isCircle) {
+                        matchedCircle = true;
+                        circleHasUniformEdge = circleAnalysis.hasUniformEdge;
+                        shape = IconShape.CIRCLE;
+                        workingBitmap = candidateCircle;
+                        isSparseElement = false;
+                        borderResult = new BorderCheckResult(
+                                circleAnalysis.hasUniformEdge,
+                                circleAnalysis.edgeColor,
+                                circleAnalysis.edgeUniformityRatio
+                        );
+                    } else {
+                        shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
+                    }
                 } else {
                     shape = (aspect <= 1.15f) ? IconShape.SQUARE : IconShape.RECTANGLE;
-                    isSparseElement = isSparseEdgeTransparentElement(workingBitmap);
                 }
             }
 
@@ -629,19 +630,18 @@ public class MainActivity extends AppCompatActivity {
 
             boolean isSquareOrRectangle = !matchedCircle && (shape == IconShape.SQUARE || shape == IconShape.RECTANGLE);
 
-            if (matchedCircle && circleHasUniformEdge) {
-                // Krug sa ujednačenom bojom spoljašnje ivice: pozadina iste boje, bez razvlačenja ivica
-                chosenBg = borderResult.color;
-                customBgBytes = null;
-                chosenRatio = SAFE_UNIFORM_RATIO;
-                extraInfo = " | circle uniform outer ring -> matching solid bg";
-            } else if (isSparseElement) {
+            if (isSparseElement) {
                 chosenBg = chooseContrastBackdrop(workingBitmap);
                 customBgBytes = null;
                 chosenRatio = SAFE_ELEMENT_RATIO;
                 extraInfo = sureTransparentWhole
                         ? " | sure transparent whole image -> contrast bg"
                         : " | transparent element -> contrast bg";
+            } else if (matchedCircle && circleHasUniformEdge) {
+                chosenBg = borderResult.color;
+                customBgBytes = null;
+                chosenRatio = SAFE_UNIFORM_RATIO;
+                extraInfo = " | circle uniform outer ring -> matching solid bg";
             } else if (uniformBorder) {
                 chosenBg = borderResult.color;
                 customBgBytes = null;
@@ -733,7 +733,6 @@ public class MainActivity extends AppCompatActivity {
         }
 
         // 3. Radijalna provera spoljašnje ivice na 120 uglova (na svaka 3 stepena)
-        // Gleda se samo spoljašnji rub -> rupe, slova i simboli u sredini ne smetaju
         int angles = 120;
         float[] outerRadii = new float[angles];
         int hitCount = 0;
@@ -766,7 +765,6 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
-        // Ako ima prekida na spoljnoj ivici (kao Thunderbird / Mozilla), hitCount pada
         float closedRatio = (float) hitCount / angles;
         if (closedRatio < CIRCLE_MIN_CLOSED_RAYS || hitCount == 0) {
             return new CircleAnalysis(false, false, DEFAULT_BG_COLOR, 0f);
